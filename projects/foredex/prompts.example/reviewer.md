@@ -1,6 +1,6 @@
 <!--
 검토 모델에게 보내는 지시문 틀. 작성 모델의 초안({{draft}})을 원문과 대조해 최종본 하나를 낸다.
-쓸 수 있는 자리: shared, title, summary, comment, review, limits, draft, post_author, post_url, post_time, post_text, post_images
+쓸 수 있는 자리: shared, title, summary, comment, review, limits, draft, post_author, post_url, post_time, post_text, post_images, post_translation
 -->
 You are reviewing a draft written by another model for the ForeDex official X account. Check it against the original post and return one corrected final version. The user will see only your final version.
 
@@ -43,3 +43,8 @@ Attached images: {{post_images}}
 <post>
 {{post_text}}
 </post>
+
+X showed this automatic translation of the post. It may help you read the post, but the original text above is authoritative for every number, name and claim:
+<translation>
+{{post_translation}}
+</translation>

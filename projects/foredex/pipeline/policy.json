@@ -1,0 +1,9 @@
+{
+  "primary": { "writer": "claude", "reviewer": "codex" },
+  "freeReviewer": "review-gemini",
+  "provisional": "Writer/reviewer roles are provisional until the B1 blind comparison decides them.",
+  "timeouts": { "primarySec": 300, "freeReviewerSec": 420 },
+  "cooldownWaitSec": 180,
+  "imagesFor": ["claude", "codex"],
+  "extraUsage": false
+}

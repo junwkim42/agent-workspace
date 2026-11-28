@@ -105,8 +105,9 @@ export function describeLimits(limits) {
     .join('\n');
 }
 
-// <post> 구분 태그를 본문이 닫아 버리지 못하게 한다.
-const fencePost = (text) => text.replace(/<\/?post\b/gi, (m) => m.replace('<', '&lt;'));
+// <post>·<translation> 구분 태그를 본문이 닫아 버리지 못하게 한다.
+const fenceTag = (tag, text) => text.replace(new RegExp(`</?${tag}\\b`, 'gi'), (m) => m.replace('<', '&lt;'));
+const fencePost = (text) => fenceTag('post', text);
 
 export function renderPrompt(role, rules, { post, draft } = {}) {
   const template = rules.templates[role];
@@ -122,6 +123,7 @@ export function renderPrompt(role, rules, { post, draft } = {}) {
     post_time: post.postedAt ?? 'unknown',
     post_images: post.images?.length ? `${post.images.length} image(s), provided separately` : 'none',
     post_text: fencePost(post.text ?? ''),
+    post_translation: post.translation ? fenceTag('translation', post.translation) : '(none)',
     draft: draft ? JSON.stringify(pickDraft(draft), null, 2) : '',
   };
 

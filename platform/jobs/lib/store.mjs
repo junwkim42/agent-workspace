@@ -145,6 +145,10 @@ export class Store {
     return this.job(id);
   }
 
+  findJob(project, title) {
+    return this.db.prepare('SELECT * FROM jobs WHERE project = ? AND title = ? ORDER BY created_at DESC LIMIT 1').get(project, title) ?? null;
+  }
+
   attachSource(jobId, sourceId, role = 'input') {
     this.db.prepare('INSERT OR IGNORE INTO job_sources(job_id, source_id, role, added_at) VALUES (?,?,?,?)').run(jobId, sourceId, role, now());
   }

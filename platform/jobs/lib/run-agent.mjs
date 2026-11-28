@@ -52,18 +52,28 @@ async function toolVersions() {
 // Errors that OpenClaw itself says to retry (e.g. Claude Code's first call after a gateway restart).
 const RETRYABLE = /retry the request|process was retired|started without the OpenClaw MCP server/i;
 
+// General hand-off step: the packet is built from the job store; the reply must contain a RESULT block.
 export async function runJobStep(store, jobId, { agent, task, timeoutSec = 600, log = () => {} }) {
   const state = { instructionNoteId: null };
+  const opts = { agent, task, timeoutSec, log, state };
   try {
-    return await attemptRun(store, jobId, { agent, task, timeoutSec, log, state });
+    return await attemptRun(store, jobId, opts);
   } catch (e) {
     if (!RETRYABLE.test(e.message)) throw e;
     log(`retrying once after a transient error: ${e.message.slice(0, 120)}`);
-    return attemptRun(store, jobId, { agent, task, timeoutSec, log, state });
+    return attemptRun(store, jobId, opts);
   }
 }
 
-async function attemptRun(store, jobId, { agent, task, timeoutSec, log, state }) {
+// Step with a caller-built prompt and a caller-supplied extractor (e.g. the ForeDex writer/reviewer).
+// extract(reply) must return the content to commit (a string) or throw with a message containing
+// "validation failed" / "not json" so the caller can classify it as an invalid answer.
+// No retry here: the caller decides retries and switching (plan A5).
+export async function runPromptStep(store, jobId, { agent, task, prompt, extract, timeoutSec = 300, log = () => {}, stageImagesFor = true }) {
+  return attemptRun(store, jobId, { agent, task, timeoutSec, log, state: { instructionNoteId: null }, prompt, extract, stageImagesFor });
+}
+
+async function attemptRun(store, jobId, { agent, task, timeoutSec, log, state, prompt = null, extract = null, stageImagesFor = true }) {
   const tools = await toolVersions();
   const session = `job-${jobId}-${Date.now()}`;
   // The instruction is recorded only when the lease is granted (same transaction); a retry reuses it.
@@ -74,8 +84,8 @@ async function attemptRun(store, jobId, { agent, task, timeoutSec, log, state })
   state.instructionNoteId = instructionNoteId;
   log(`run ${runId}: ${agent} on ${jobId} from v${baseVersion}`);
   try {
-    const stagedImages = stageImages(store, jobId, agent);
-    const packet = buildPacket(store, jobId, { agent, task, stagedImages });
+    const stagedImages = stageImagesFor ? stageImages(store, jobId, agent) : [];
+    const packet = typeof prompt === 'function' ? prompt({ stagedImages, baseVersion }) : prompt ?? buildPacket(store, jobId, { agent, task, stagedImages });
     const dir = path.join(store.dataDir, 'runs', jobId);
     fs.mkdirSync(dir, { recursive: true });
     const packetFile = path.join(dir, `run-${runId}-packet.md`);
@@ -88,10 +98,13 @@ async function attemptRun(store, jobId, { agent, task, timeoutSec, log, state })
       store.failRun(runId, { status: /timeout/i.test(parsed.status + parsed.error) ? 'timeout' : 'error', error: parsed.error, model: parsed.model, usage: parsed.usage });
       throw new Error(`agent failed: ${parsed.error ?? parsed.status}`);
     }
-    const result = extractResult(parsed.reply);
-    if (result === null || !result.trim()) {
-      store.failRun(runId, { error: 'reply had no result block', model: parsed.model, usage: parsed.usage });
-      throw new Error('agent reply had no result block');
+    let result;
+    try {
+      result = extract ? extract(parsed.reply) : extractResult(parsed.reply);
+      if (result === null || !String(result).trim()) throw new Error('reply had no result block');
+    } catch (e) {
+      store.failRun(runId, { error: e.message, model: parsed.model, usage: parsed.usage });
+      throw new Error(`agent answer rejected: ${e.message}`);
     }
     const v = store.commitRun(runId, result, { model: parsed.model, usage: parsed.usage });
     log(`run ${runId}: committed v${v} (${parsed.model})`);
