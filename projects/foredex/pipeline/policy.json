@@ -1,7 +1,19 @@
 {
-  "primary": { "writer": "claude", "reviewer": "codex" },
-  "freeReviewer": "review-gemini",
-  "provisional": "Writer/reviewer roles are provisional until the B1 blind comparison decides them.",
+  "models": {
+    "opus":   { "agent": "claude",        "model": "anthropic/claude-opus-5-5",   "family": "claude", "verified": true },
+    "sonnet": { "agent": "claude",        "model": "anthropic/claude-sonnet-5-5", "family": "claude", "verified": false },
+    "fable":  { "agent": "claude",        "model": "anthropic/claude-fable-5-2",  "family": "claude", "verified": false },
+    "sol":    { "agent": "codex",         "model": "openai/gpt-6.2-sol",          "family": "codex",  "verified": true },
+    "astra":  { "agent": "codex",         "model": "openai/gpt-6.2-astra",        "family": "codex",  "verified": true },
+    "luna":   { "agent": "codex",         "model": "openai/gpt-6-luna",           "family": "codex",  "verified": false },
+    "gemini": { "agent": "review-gemini", "model": "google/gemini-3.6-flash",     "family": "gemini", "verified": true }
+  },
+  "familyDefaults": { "claude": "opus", "codex": "sol", "gemini": "gemini" },
+  "thinkingLevels": ["off", "minimal", "low", "medium", "high", "xhigh", "adaptive", "max", "ultra"],
+  "defaultThinking": "low",
+  "primary": { "writer": "opus", "reviewer": "sol" },
+  "freeReviewer": "gemini",
+  "provisional": "Default writer/reviewer are provisional until the B1 blind comparison decides them.",
   "timeouts": { "primarySec": 300, "freeReviewerSec": 420 },
   "cooldownWaitSec": 180,
   "imagesFor": ["claude", "codex"],

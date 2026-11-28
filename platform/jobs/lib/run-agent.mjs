@@ -69,20 +69,21 @@ export async function runJobStep(store, jobId, { agent, task, timeoutSec = 600, 
 // extract(reply) must return the content to commit (a string) or throw with a message containing
 // "validation failed" / "not json" so the caller can classify it as an invalid answer.
 // No retry here: the caller decides retries and switching (plan A5).
-export async function runPromptStep(store, jobId, { agent, task, prompt, extract, timeoutSec = 300, log = () => {}, stageImagesFor = true }) {
-  return attemptRun(store, jobId, { agent, task, timeoutSec, log, state: { instructionNoteId: null }, prompt, extract, stageImagesFor });
+// model / thinking: optional per-run overrides (e.g. a user asking for a specific model and thinking level).
+export async function runPromptStep(store, jobId, { agent, task, prompt, extract, model = null, thinking = 'low', timeoutSec = 300, log = () => {}, stageImagesFor = true }) {
+  return attemptRun(store, jobId, { agent, task, timeoutSec, log, state: { instructionNoteId: null }, prompt, extract, stageImagesFor, modelOverride: model, thinking });
 }
 
-async function attemptRun(store, jobId, { agent, task, timeoutSec, log, state, prompt = null, extract = null, stageImagesFor = true }) {
+async function attemptRun(store, jobId, { agent, task, timeoutSec, log, state, prompt = null, extract = null, stageImagesFor = true, modelOverride = null, thinking = 'low' }) {
   const tools = await toolVersions();
   const session = `job-${jobId}-${Date.now()}`;
   // The instruction is recorded only when the lease is granted (same transaction); a retry reuses it.
   const { runId, baseVersion, instructionNoteId } = store.startRun(jobId, {
-    agent, tools, session, leaseSec: timeoutSec + 120,
+    agent, tools, session, leaseSec: timeoutSec + 120, model: modelOverride,
     instructionNoteId: state.instructionNoteId, instructionText: state.instructionNoteId ? null : task,
   });
   state.instructionNoteId = instructionNoteId;
-  log(`run ${runId}: ${agent} on ${jobId} from v${baseVersion}`);
+  log(`run ${runId}: ${agent}${modelOverride ? ` (${modelOverride}, ${thinking})` : ''} on ${jobId} from v${baseVersion}`);
   try {
     const stagedImages = stageImagesFor ? stageImages(store, jobId, agent) : [];
     const packet = typeof prompt === 'function' ? prompt({ stagedImages, baseVersion }) : prompt ?? buildPacket(store, jobId, { agent, task, stagedImages });
@@ -91,7 +92,9 @@ async function attemptRun(store, jobId, { agent, task, timeoutSec, log, state, p
     const packetFile = path.join(dir, `run-${runId}-packet.md`);
     fs.writeFileSync(packetFile, packet, 'utf8');
 
-    const res = await openclaw(['agent', '--agent', agent, '--session-id', session, '--timeout', String(timeoutSec), '--thinking', 'low', '--json', '--message-file', packetFile], { timeoutMs: (timeoutSec + 90) * 1000 });
+    const args = ['agent', '--agent', agent, '--session-id', session, '--timeout', String(timeoutSec), '--thinking', thinking, '--json', '--message-file', packetFile];
+    if (modelOverride) args.push('--model', modelOverride);
+    const res = await openclaw(args, { timeoutMs: (timeoutSec + 90) * 1000 });
     fs.writeFileSync(path.join(dir, `run-${runId}-output.json`), res.stdout, 'utf8');
     const parsed = parseAgentJson(res.stdout);
     if (!parsed.ok) {

@@ -1,87 +1,119 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { decideAndRun, parseMode, stepWithRetries } from '../src/draft.mjs';
+import fs from 'node:fs';
+import { decideAndRun, parseRequest, resolveModel, stepWithRetries, labelFor } from '../src/draft.mjs';
 import { classifyError } from '../../../../platform/jobs/lib/failover.mjs';
 
-const policy = { primary: { writer: 'claude', reviewer: 'codex' }, freeReviewer: 'review-gemini', cooldownWaitSec: 0 };
+const policy = { ...JSON.parse(fs.readFileSync(new URL('../policy.json', import.meta.url), 'utf8')), cooldownWaitSec: 0 };
 const noSleep = async () => {};
 
-// fake models: behaviour[agent] = 'ok' | error class | array of per-call outcomes
+// fake models: behaviour keyed by alias name or agent; value 'ok' | error class | per-call array
 function fakeStep(behaviour) {
   const calls = [];
   const seen = {};
-  const step = async (agent, role) => {
-    calls.push(`${agent}:${role}`);
-    let b = behaviour[agent] ?? 'ok';
-    if (Array.isArray(b)) { seen[agent] = (seen[agent] ?? 0); b = b[Math.min(seen[agent]++, b.length - 1)]; }
-    if (b === 'ok') return { ok: true, content: { title: `${role} by ${agent}` } };
-    return { ok: false, cls: b, error: `${b} from ${agent}` };
+  const step = async (who, role) => {
+    calls.push(`${who.name}${who.thinking !== 'low' ? ':' + who.thinking : ''}/${role}`);
+    let b = behaviour[who.name] ?? behaviour[who.agent] ?? 'ok';
+    if (Array.isArray(b)) { const k = who.name; seen[k] = seen[k] ?? 0; b = b[Math.min(seen[k]++, b.length - 1)]; }
+    if (b === 'ok') return { ok: true, content: { title: `${role} by ${who.name}` } };
+    return { ok: false, cls: b, error: `${b} from ${who.name}` };
   };
   return { step, calls };
 }
-const run = (behaviour, mode = 'auto') => {
+const run = async (behaviour, req = {}) => {
   const f = fakeStep(behaviour);
-  return decideAndRun({ policy, mode: parseMode(mode), step: f.step, sleep: noSleep }).then((r) => ({ ...r, calls: f.calls }));
+  const r = await decideAndRun({ policy, mode: parseRequest(req, policy), step: f.step, sleep: noSleep });
+  return { ...r, calls: f.calls, label: labelFor(r) };
 };
 
-test('path 1: claude writes, codex reviews', async () => {
+test('model specs: aliases, family names, thinking levels', () => {
+  assert.deepEqual(resolveModel('opus:high', policy), { name: 'opus', agent: 'claude', model: 'anthropic/claude-opus-5-5', family: 'claude', thinking: 'high' });
+  assert.equal(resolveModel('codex', policy).name, 'sol');
+  assert.equal(resolveModel('Claude', policy).name, 'opus');
+  assert.equal(resolveModel('astra:medium', policy).model, 'openai/gpt-6.2-astra');
+  assert.equal(resolveModel('gemini', policy).agent, 'review-gemini');
+  assert.throws(() => resolveModel('gpt-9', policy), /unknown model/);
+  assert.throws(() => resolveModel('opus:extreme', policy), /unknown thinking level/);
+  assert.throws(() => parseRequest({ only: 'opus', writer: 'sol' }, policy), /only one of/);
+  assert.throws(() => parseRequest({ prefer: 'opus', reviewer: 'sol' }, policy), /reviewer can be named/);
+});
+
+test('default path 1: opus writes, sol reviews', async () => {
   const r = await run({});
-  assert.deepEqual([r.path, r.writer, r.reviewer, r.reviewed], [1, 'claude', 'codex', true]);
-  assert.deepEqual(r.calls, ['claude:write', 'codex:review']);
+  assert.deepEqual([r.path, r.writer.name, r.reviewer.name, r.label], [1, 'opus', 'sol', '검토됨']);
 });
 
-test('path 2: claude blocked → codex writes, Gemini reviews', async () => {
+test('default path 2: claude blocked → sol writes, gemini reviews', async () => {
   const r = await run({ claude: 'blocked' });
-  assert.deepEqual([r.path, r.writer, r.reviewer, r.reviewed], [2, 'codex', 'review-gemini', true]);
-  assert.deepEqual(r.calls, ['claude:write', 'codex:write', 'review-gemini:review']);
+  assert.deepEqual([r.path, r.writer.name, r.reviewer.name, r.label], [2, 'sol', 'gemini', '검토됨(무료 검수)']);
+  assert.deepEqual(r.calls, ['opus/write', 'sol/write', 'gemini/review']);
 });
 
-test('path 2: codex blocked as reviewer → Gemini reviews claude\'s draft', async () => {
+test('default path 2: sol blocked as reviewer → gemini reviews opus\'s draft', async () => {
   const r = await run({ codex: 'limit' });
-  assert.deepEqual([r.path, r.writer, r.reviewer], [2, 'claude', 'review-gemini']);
+  assert.deepEqual([r.path, r.writer.name, r.reviewer.name], [2, 'opus', 'gemini']);
 });
 
-test('path 3: a primary and Gemini both unavailable → unreviewed draft', async () => {
-  const r = await run({ claude: 'blocked', 'review-gemini': 'timeout' });
-  assert.deepEqual([r.status, r.path, r.writer, r.reviewer, r.reviewed], ['final', 3, 'codex', null, false]);
-  assert.deepEqual(r.final, r.draft);
+test('default path 3 and 4', async () => {
+  const p3 = await run({ claude: 'blocked', 'review-gemini': 'timeout' });
+  assert.deepEqual([p3.path, p3.writer.name, p3.reviewer, p3.label], [3, 'sol', null, '미검토']);
+  const p4 = await run({ claude: 'blocked', codex: 'limit' });
+  assert.deepEqual([p4.status, p4.path, p4.label], ['waiting', 4, '대기']);
+  assert.ok(!p4.calls.some((c) => c.startsWith('gemini')));
 });
 
-test('path 4: both primaries unavailable → wait (Gemini never writes)', async () => {
-  const r = await run({ claude: 'blocked', codex: 'limit' });
-  assert.deepEqual([r.status, r.path], ['waiting', 4]);
-  assert.ok(!r.calls.some((c) => c.startsWith('review-gemini')));
+test('"{model} only": writes and self-reviews in a separate step; blocked → wait; never another model', async () => {
+  const ok = await run({}, { only: 'astra:high' });
+  assert.deepEqual(ok.calls, ['astra:high/write', 'astra:high/review']);
+  assert.deepEqual([ok.path, ok.selfReview, ok.label], ['requested', true, '검토됨(같은 모델, 별도 세션)']);
+  const blocked = await run({ codex: 'blocked' }, { only: 'sol' });
+  assert.deepEqual([blocked.status, blocked.calls], ['waiting', ['sol/write']]);
+  const reviewBlocked = await run({ opus: ['ok', 'limit'] }, { only: 'opus' });
+  assert.deepEqual([reviewBlocked.status, reviewBlocked.reviewed, reviewBlocked.path, reviewBlocked.label], ['final', false, 'requested', '미검토']);
+  assert.match(reviewBlocked.reason, /requested reviewer/);
+  assert.ok(!reviewBlocked.calls.some((c) => !c.startsWith('opus')));
 });
 
-test('pin:claude never switches; blocked → wait', async () => {
-  const ok = await run({}, 'pin:claude');
-  assert.deepEqual([ok.path, ok.writer, ok.reviewer, ok.selfReview], [1, 'claude', 'claude', true]);
-  const blocked = await run({ claude: 'blocked' }, 'pin:claude');
-  assert.deepEqual([blocked.status, blocked.path], ['waiting', 4]);
-  assert.deepEqual(blocked.calls, ['claude:write']);
+test('"{model} if possible": that model writes first, switching allowed', async () => {
+  const r = await run({}, { prefer: 'sol' });
+  assert.deepEqual([r.writer.name, r.reviewer.name, r.path], ['sol', 'opus', 1]);
+  const s = await run({ codex: 'blocked' }, { prefer: 'sol' });
+  assert.deepEqual([s.writer.name, s.reviewer.name, s.path], ['opus', 'gemini', 2]);
 });
 
-test('prefer:codex writes with codex, claude reviews; prefer switches when blocked', async () => {
-  const r = await run({}, 'prefer:codex');
-  assert.deepEqual([r.writer, r.reviewer, r.path], ['codex', 'claude', 1]);
-  const s = await run({ codex: 'blocked' }, 'prefer:codex');
-  assert.deepEqual([s.writer, s.reviewer, s.path], ['claude', 'review-gemini', 2]);
+test('explicit writer/reviewer with levels, used exactly as asked', async () => {
+  const a = await run({}, { writer: 'opus:high', reviewer: 'sol:medium' });
+  assert.deepEqual(a.calls, ['opus:high/write', 'sol:medium/review']);
+  assert.equal(a.path, 'requested');
+  const b = await run({}, { writer: 'astra:medium', reviewer: 'claude' });
+  assert.deepEqual(b.calls, ['astra:medium/write', 'opus/review']);
+  const c = await run({}, { writer: 'astra:high', reviewer: 'gemini' });
+  assert.deepEqual([c.calls, c.label], [['astra:high/write', 'gemini/review'], '검토됨(무료 검수)']);
+  // blocked writer → wait (no silent swap); blocked reviewer → unreviewed with reason
+  const w = await run({ codex: 'blocked' }, { writer: 'astra', reviewer: 'opus' });
+  assert.deepEqual([w.status, w.calls], ['waiting', ['astra/write']]);
+  const rv = await run({ 'review-gemini': 'timeout' }, { writer: 'astra', reviewer: 'gemini' });
+  assert.deepEqual([rv.status, rv.reviewed, rv.calls], ['final', false, ['astra/write', 'gemini/review']]);
+  // with fallback allowed, the default rules take over after the named models
+  const fb = await run({ codex: 'blocked' }, { writer: 'astra', reviewer: 'opus', allowFallback: true });
+  assert.deepEqual([fb.writer.name, fb.reviewer.name], ['opus', 'gemini']);
+  // writer only → default reviewer choice
+  const wo = await run({}, { writer: 'sol:high' });
+  assert.deepEqual(wo.calls, ['sol:high/write', 'opus/review']);
 });
 
-test('retries inside one model: transient and cooldown retry once, invalid gets feedback, blocked switches', async () => {
-  const t = await run({ claude: ['transient', 'ok'] });
-  assert.deepEqual(t.calls, ['claude:write', 'claude:write', 'codex:review']);
-  const c = await run({ codex: ['cooldown', 'ok'] });
-  assert.deepEqual([c.reviewer, c.path], ['codex', 1]);
-  const i = await run({ claude: ['invalid', 'invalid'] });
-  assert.deepEqual([i.writer, i.path], ['codex', 2]);
-  const b = await run({ claude: ['blocked', 'ok'] });
-  assert.deepEqual(b.calls.slice(0, 2), ['claude:write', 'codex:write']);
-});
-
-test('invalid answers are retried with the rejection reason', async () => {
+test('retries inside one model', async () => {
+  const t = await run({ opus: ['transient', 'ok'] });
+  assert.deepEqual(t.calls, ['opus/write', 'opus/write', 'sol/review']);
+  const c = await run({ sol: ['cooldown', 'ok'] });
+  assert.deepEqual([c.reviewer.name, c.path], ['sol', 1]);
+  const i = await run({ opus: ['invalid', 'invalid'] });
+  assert.deepEqual([i.writer.name, i.path], ['sol', 2]);
+  const b = await run({ opus: ['blocked', 'ok'] });
+  assert.deepEqual(b.calls.slice(0, 2), ['opus/write', 'sol/write']);
   const seen = [];
-  const r = await stepWithRetries(async (a, role, { feedback }) => { seen.push(feedback); return seen.length === 1 ? { ok: false, cls: 'invalid', error: 'validation failed: comment 300/280' } : { ok: true, content: {} }; }, 'claude', 'write', { sleep: noSleep });
+  const who = resolveModel('opus', policy);
+  const r = await stepWithRetries(async (w, role, { feedback }) => { seen.push(feedback); return seen.length === 1 ? { ok: false, cls: 'invalid', error: 'validation failed: comment 300/280' } : { ok: true, content: {} }; }, who, 'write', { sleep: noSleep });
   assert.equal(r.ok, true);
   assert.deepEqual(seen, [null, 'validation failed: comment 300/280']);
 });
@@ -96,11 +128,4 @@ test('error classification from real OpenClaw messages', () => {
   assert.equal(classifyError('agent answer rejected: validation failed: length:comment 301/280'), 'invalid');
   assert.equal(classifyError('agent answer rejected: not json: Unexpected token'), 'invalid');
   assert.equal(classifyError('something odd'), 'other');
-});
-
-test('mode parsing', () => {
-  assert.deepEqual(parseMode('auto'), { type: 'auto' });
-  assert.deepEqual(parseMode('pin:claude'), { type: 'pin', agent: 'claude' });
-  assert.deepEqual(parseMode('prefer:codex'), { type: 'prefer', agent: 'codex' });
-  assert.throws(() => parseMode('claude'));
 });
