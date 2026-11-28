@@ -3,8 +3,9 @@
 # the data drive, so the task runs `openclaw gateway run` through platform\bin\gateway-run.cmd instead.
 #   Register:  pwsh -File register-gateway-task.ps1
 #   Restart:   pwsh -File register-gateway-task.ps1 -Restart   (after editing platform\bin\*.cmd)
+#   Stop:      pwsh -File register-gateway-task.ps1 -Stop      (offline-only OpenClaw commands; start again with -Restart)
 #   Remove:    pwsh -File register-gateway-task.ps1 -Remove
-param([switch]$Remove, [switch]$Restart)
+param([switch]$Remove, [switch]$Restart, [switch]$Stop)
 
 $Root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $Runner = Join-Path $Root 'platform\bin\gateway-run.cmd'
@@ -25,6 +26,11 @@ if ($Remove) {
   Stop-Gateway
   Unregister-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName -Confirm:$false
   "removed $TaskPath$TaskName"
+  return
+}
+if ($Stop) {
+  Stop-Gateway
+  "stopped $TaskPath$TaskName (it starts again at next logon, or with -Restart)"
   return
 }
 if ($Restart) {
