@@ -5,8 +5,9 @@
 // codepoints : 유니코드 코드 포인트 수.
 // x-weighted : X의 가중 글자 수(twitter-text 설정 v3를 따른 근사).
 //              라틴 문자·일반 구두점 1, 그 밖의 문자(한글·한자 등) 2, 이모지 1개 2, URL 23.
-//              URL은 http(s):// 또는 www.로 시작하는 것만 인식한다. 이모지 판정은
-//              ©·®·™ 같은 기호도 2로 세므로 실제보다 같거나 많게 센다(상한 검사에 안전한 쪽).
+//              URL은 http(s)://·www.로 시작하는 것과, X가 화면에 보여 주는 프로토콜 없는 표시 주소
+//              (예: foredex.io/report…)를 인식한다. 후자는 흔한 최상위 도메인 목록으로 판단한다.
+//              이모지 판정은 ©·®·™ 같은 기호도 2로 세므로 실제보다 같거나 많게 센다(상한 검사에 안전한 쪽).
 
 const X_WEIGHT_1_RANGES = [
   [0x0000, 0x10ff],
@@ -15,7 +16,11 @@ const X_WEIGHT_1_RANGES = [
   [0x2032, 0x2037],
 ];
 export const X_URL_LENGTH = 23;
-const URL_RE = /\bhttps?:\/\/\S+|\bwww\.\S+/giu;
+const TLDS = 'com|net|org|io|co|ai|xyz|app|dev|me|info|biz|gg|so|fi|finance|exchange|money|news|tv|us|uk|kr|jp|cn|hk|tw|sg|de|fr|tr|ru|in|vc|ly|to|link|site|online|tech|club|pro|global|world|live|ws|cc|eu|ca|au|br|id|vn|th|ph|my|es|it|nl|ch';
+const URL_RE = new RegExp(
+  `\\bhttps?:\\/\\/\\S+|\\bwww\\.\\S+|(?<![@\\w.\\/-])(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+(?:${TLDS})(?![\\w-])(?:\\/\\S*)?`,
+  'giu',
+);
 const URL_TRAILING_PUNCT_RE = /[.,!?;:)\]'"]+$/u;
 const EMOJI_RE = /\p{Extended_Pictographic}|\p{Regional_Indicator}/u;
 const segmenter = new Intl.Segmenter('en', { granularity: 'grapheme' });
