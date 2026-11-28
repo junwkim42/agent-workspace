@@ -4,7 +4,9 @@
   "type": "module",
   "description": "Launchers, gateway task, and check scripts for the AgentWorkspace environment",
   "scripts": {
-    "check:storage": "node scripts/check-storage.mjs"
+    "check:storage": "node scripts/check-storage.mjs",
+    "test": "node --test",
+    "jobs": "node jobs/jobs.mjs"
   },
   "volta": {
     "node": "24.22.3"

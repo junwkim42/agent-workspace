@@ -1,0 +1,103 @@
+// Runs one job step through the OpenClaw gateway: lease → packet → agent → commit (exactly once).
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { ROOT } from './store.mjs';
+import { buildPacket, stageImages, extractResult } from './handoff.mjs';
+
+const OPENCLAW_CMD = path.join(ROOT, 'platform', 'bin', 'openclaw.cmd');
+
+// Output is read as raw bytes and decoded as UTF-8 (never through a console code page).
+export function openclaw(args, { timeoutMs = 120_000 } = {}) {
+  for (const a of args) if (!/^[\w@:/.?=,+~#\\-]+$/.test(a)) throw new Error(`unsafe argument: ${a}`);
+  return new Promise((resolve) => {
+    const child = spawn('cmd.exe', ['/d', '/s', '/c', `""${OPENCLAW_CMD}" ${args.join(' ')}"`], { windowsVerbatimArguments: true, windowsHide: true, cwd: os.homedir() });
+    const out = [];
+    const err = [];
+    child.stdout.on('data', (d) => out.push(d));
+    child.stderr.on('data', (d) => err.push(d));
+    const timer = setTimeout(() => child.kill(), timeoutMs);
+    child.on('close', (code) => { clearTimeout(timer); resolve({ code, stdout: Buffer.concat(out).toString('utf8'), stderr: Buffer.concat(err).toString('utf8') }); });
+  });
+}
+
+export function parseAgentJson(stdout) {
+  const lines = stdout.split(/\r?\n/);
+  const start = lines.findIndex((l) => l.startsWith('{'));
+  if (start < 0) throw new Error('no JSON in agent output');
+  const out = JSON.parse(lines.slice(start).join('\n'));
+  const body = out.result ?? out;
+  return {
+    ok: !(out.ok === false || (out.status && out.status !== 'ok')),
+    status: out.status ?? (out.ok === false ? 'error' : 'ok'),
+    error: out.error?.message ?? (out.status && out.status !== 'ok' ? out.summary : null),
+    reply: body.meta?.finalAssistantVisibleText ?? body.payloads?.[0]?.text ?? '',
+    model: body.meta?.agentMeta ? `${body.meta.agentMeta.provider}/${body.meta.agentMeta.model}` : null,
+    runtime: body.meta?.agentMeta?.agentHarnessId ?? body.meta?.agentMeta?.provider ?? null,
+    usage: body.meta?.agentMeta?.usage ?? null,
+  };
+}
+
+let openclawVersion;
+async function toolVersions() {
+  if (!openclawVersion) {
+    const v = await openclaw(['--version'], { timeoutMs: 60_000 });
+    openclawVersion = (v.stdout.match(/OpenClaw\s+([\w.()\s-]+)/)?.[1] ?? 'unknown').trim();
+  }
+  return { openclaw: openclawVersion, node: process.version };
+}
+
+// Errors that OpenClaw itself says to retry (e.g. Claude Code's first call after a gateway restart).
+const RETRYABLE = /retry the request|process was retired|started without the OpenClaw MCP server/i;
+
+export async function runJobStep(store, jobId, { agent, task, timeoutSec = 600, log = () => {} }) {
+  const state = { instructionNoteId: null };
+  try {
+    return await attemptRun(store, jobId, { agent, task, timeoutSec, log, state });
+  } catch (e) {
+    if (!RETRYABLE.test(e.message)) throw e;
+    log(`retrying once after a transient error: ${e.message.slice(0, 120)}`);
+    return attemptRun(store, jobId, { agent, task, timeoutSec, log, state });
+  }
+}
+
+async function attemptRun(store, jobId, { agent, task, timeoutSec, log, state }) {
+  const tools = await toolVersions();
+  const session = `job-${jobId}-${Date.now()}`;
+  // The instruction is recorded only when the lease is granted (same transaction); a retry reuses it.
+  const { runId, baseVersion, instructionNoteId } = store.startRun(jobId, {
+    agent, tools, session, leaseSec: timeoutSec + 120,
+    instructionNoteId: state.instructionNoteId, instructionText: state.instructionNoteId ? null : task,
+  });
+  state.instructionNoteId = instructionNoteId;
+  log(`run ${runId}: ${agent} on ${jobId} from v${baseVersion}`);
+  try {
+    const stagedImages = stageImages(store, jobId, agent);
+    const packet = buildPacket(store, jobId, { agent, task, stagedImages });
+    const dir = path.join(store.dataDir, 'runs', jobId);
+    fs.mkdirSync(dir, { recursive: true });
+    const packetFile = path.join(dir, `run-${runId}-packet.md`);
+    fs.writeFileSync(packetFile, packet, 'utf8');
+
+    const res = await openclaw(['agent', '--agent', agent, '--session-id', session, '--timeout', String(timeoutSec), '--thinking', 'low', '--json', '--message-file', packetFile], { timeoutMs: (timeoutSec + 90) * 1000 });
+    fs.writeFileSync(path.join(dir, `run-${runId}-output.json`), res.stdout, 'utf8');
+    const parsed = parseAgentJson(res.stdout);
+    if (!parsed.ok) {
+      store.failRun(runId, { status: /timeout/i.test(parsed.status + parsed.error) ? 'timeout' : 'error', error: parsed.error, model: parsed.model, usage: parsed.usage });
+      throw new Error(`agent failed: ${parsed.error ?? parsed.status}`);
+    }
+    const result = extractResult(parsed.reply);
+    if (result === null || !result.trim()) {
+      store.failRun(runId, { error: 'reply had no result block', model: parsed.model, usage: parsed.usage });
+      throw new Error('agent reply had no result block');
+    }
+    const v = store.commitRun(runId, result, { model: parsed.model, usage: parsed.usage });
+    log(`run ${runId}: committed v${v} (${parsed.model})`);
+    return { runId, version: v, model: parsed.model, usage: parsed.usage };
+  } catch (e) {
+    store.failRun(runId, { error: e.message });
+    throw e;
+  }
+}
