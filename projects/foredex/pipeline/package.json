@@ -1,0 +1,14 @@
+{
+  "name": "foredex-pipeline",
+  "private": true,
+  "type": "module",
+  "description": "ForeDex 초안 작성 파이프라인: 규칙 로드, 지시문 조립, 길이 검사",
+  "scripts": {
+    "test": "node --test",
+    "preview": "node scripts/preview.mjs",
+    "check": "node scripts/check-draft.mjs"
+  },
+  "volta": {
+    "node": "24.22.3"
+  }
+}

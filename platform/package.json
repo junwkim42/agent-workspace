@@ -1,0 +1,12 @@
+{
+  "name": "agentworkspace-platform",
+  "private": true,
+  "type": "module",
+  "description": "Launchers, gateway task, and check scripts for the AgentWorkspace environment",
+  "scripts": {
+    "check:storage": "node scripts/check-storage.mjs"
+  },
+  "volta": {
+    "node": "24.22.3"
+  }
+}

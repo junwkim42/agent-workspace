@@ -1,0 +1,8 @@
+{
+  "_note": "지시문 미리보기용 가상 게시물. 실제 게시물이 아니며 평가 자료로 쓰지 않는다.",
+  "author": "@example_analyst",
+  "url": "https://x.com/example_analyst/status/0000000000000000000",
+  "postedAt": "2026-11-28T09:00:00Z",
+  "text": "Sample text for previewing prompts. Funding rates on the ForeDex chart turned negative for 3 days while open interest rose 12%. @ForeDex_Global",
+  "images": ["sample-chart.png"]
+}

@@ -1,0 +1,16 @@
+{
+  "quoteRepost": {
+    "fields": ["title", "summary"],
+    "joiner": "\n\n",
+    "maxChars": 985,
+    "counting": "utf16",
+    "why": "텔레그램 채널에도 게시. 이모지와 'View Chart' 문구에 15자를 남겨 전체 1,000자 이하. title과 summary를 잇는 joiner도 글자 수에 포함."
+  },
+  "comment": {
+    "fields": ["comment"],
+    "joiner": "",
+    "maxChars": 280,
+    "counting": "x-weighted",
+    "why": "X Premium이어도 280자를 넘는 댓글은 뒷부분이 '…'로 축약되어 보인다."
+  }
+}

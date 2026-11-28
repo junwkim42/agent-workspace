@@ -1,0 +1,47 @@
+# AgentWorkspace: what never goes to Git.
+# Operating data, credentials and machine-local state stay on E only (backups are A6's job).
+# Note: in .gitignore a "#" starts a comment only at the beginning of a line.
+
+# OpenClaw config (gateway token), auth profiles, sessions
+/state/
+# Installed OpenClaw, npm and SQLite caches
+/runtime/
+# agent.sqlite, collected originals and images
+/data/
+# Drafts and posted final copy
+/outputs/
+# Run, gateway and install logs
+/logs/
+# DB snapshots
+/snapshots/
+# Restore drills
+/restore-test/
+# OpenClaw agent work folder (OpenClaw manages its own repo there)
+/workspace/
+# Internal planning docs and production rules: local-only, with their own local Git history
+/private/
+
+# Secrets and keys, anywhere in the tree
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+*.ppk
+id_rsa*
+id_ecdsa*
+id_ed25519*
+*credentials*.json
+*secret*
+*token*.txt
+.npmrc
+
+# Databases and generated files
+*.sqlite
+*.sqlite-*
+*.db
+node_modules/
+*.log
+.DS_Store
+Thumbs.db
