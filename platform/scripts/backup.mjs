@@ -3,7 +3,8 @@
 //   node backup.mjs snapshot [--keep 7]               consistent snapshot into snapshots/<stamp>/
 //   node backup.mjs verify <snapshot>                 re-hash every file, check the DB copy
 //   node backup.mjs restore <snapshot> <emptyDir>     restore into an empty folder and compare with the manifest
-//   node backup.mjs copy <snapshot> <destDir>         copy a snapshot to an independent backup location and verify there
+//   node backup.mjs copy <snapshot> <destDir> [--keep N]  copy a snapshot to an independent backup location and verify there
+//   node backup.mjs run --to <destDir> [--keep-local 7] [--keep-remote 30]   snapshot + copy + verify + retention (scheduled use)
 //   node backup.mjs list
 //
 // Included: the job store (data/agent.sqlite, copied with VACUUM INTO so it is consistent while in use), everything
@@ -184,15 +185,44 @@ function restore(snapDir, target) {
   return checks;
 }
 
-function copyToIndependent(snapDir, dest) {
+function copyToIndependent(snapDir, dest, { keep = null } = {}) {
   const v = verify(snapDir);
   if (!v.ok) throw new Error(`snapshot failed verification: ${v.problems.slice(0, 5).join('; ')}`);
+  if (!fs.existsSync(dest)) throw new Error(`backup destination not found: ${dest} (is the drive connected?) — not copied`);
   const target = path.join(dest, path.basename(snapDir));
   if (fs.existsSync(target)) throw new Error(`already exists: ${target}`);
   fs.cpSync(snapDir, target, { recursive: true });
   const again = verify(target);
   console.log(`copied to ${target} · verify at destination: ${again.ok ? 'ok' : again.problems.join('; ')}`);
-  return again.ok;
+  if (!again.ok) { fs.rmSync(target, { recursive: true, force: true }); return false; }
+  if (keep) {
+    // retention at the destination: only snapshot folders this script made (stamp name + manifest), oldest first
+    const all = fs.readdirSync(dest).filter((d) => /^\d{8}-\d{6}$/.test(d) && fs.existsSync(path.join(dest, d, 'manifest.json'))).sort();
+    for (const old of all.slice(0, Math.max(0, all.length - keep))) {
+      fs.rmSync(path.join(dest, old), { recursive: true, force: true });
+      console.log(`removed old backup ${old} (keep ${keep})`);
+    }
+  }
+  return true;
+}
+
+// snapshot + copy to the independent location + verify there + retention on both sides; one line per run in a log
+function runBackup(dest, { keepLocal = 7, keepRemote = 30 } = {}) {
+  const started = Date.now();
+  let line;
+  try {
+    const dir = snapshot({ keep: keepLocal });
+    const ok = copyToIndependent(dir, dest, { keep: keepRemote });
+    line = `${new Date().toISOString()} ${ok ? 'OK' : 'FAIL'} ${path.basename(dir)} -> ${dest} (${Math.round((Date.now() - started) / 1000)}s)`;
+    if (!ok) process.exitCode = 1;
+  } catch (e) {
+    line = `${new Date().toISOString()} FAIL ${e.message}`;
+    process.exitCode = 1;
+  }
+  const logDir = path.join(ROOT, 'logs', 'backup');
+  fs.mkdirSync(logDir, { recursive: true });
+  fs.appendFileSync(path.join(logDir, 'backup.log'), line + '\n', 'utf8');
+  console.log(line);
 }
 
 if (import.meta.url === `file:///${process.argv[1]?.replace(/\\/g, '/')}`) {
@@ -206,8 +236,13 @@ if (import.meta.url === `file:///${process.argv[1]?.replace(/\\/g, '/')}`) {
       const checks = restore(resolveSnap(a), path.resolve(b));
       for (const c of checks) console.log(`${c.ok ? 'PASS' : 'FAIL'}  ${c.name}${c.detail ? '  ' + c.detail : ''}`);
       process.exitCode = checks.every((c) => c.ok) ? 0 : 1;
-    } else if (cmd === 'copy') process.exitCode = copyToIndependent(resolveSnap(a), path.resolve(b)) ? 0 : 1;
-    else { console.error('commands: snapshot [--keep N] | list | verify <snap> | restore <snap> <emptyDir> | copy <snap> <destDir>'); process.exitCode = 2; }
+    } else if (cmd === 'copy') { const k = process.argv.indexOf('--keep'); process.exitCode = copyToIndependent(resolveSnap(a), path.resolve(b), { keep: k > 0 ? Number(process.argv[k + 1]) : null }) ? 0 : 1; }
+    else if (cmd === 'run') {
+      const arg = (n) => { const i = process.argv.indexOf(n); return i > 0 ? process.argv[i + 1] : undefined; };
+      if (!arg('--to')) throw new Error('run needs --to <destDir>');
+      runBackup(path.resolve(arg('--to')), { keepLocal: Number(arg('--keep-local') ?? 7), keepRemote: Number(arg('--keep-remote') ?? 30) });
+    }
+    else { console.error('commands: snapshot [--keep N] | list | verify <snap> | restore <snap> <emptyDir> | copy <snap> <destDir> [--keep N] | run --to <destDir> [--keep-local N] [--keep-remote N]'); process.exitCode = 2; }
   } catch (e) {
     console.error(`${e.name}: ${e.message}`);
     process.exitCode = 1;
