@@ -5,8 +5,11 @@
 //   node scripts/draft.mjs <postId> --prefer sol                      "{model} if possible": writes first, may switch
 //   node scripts/draft.mjs <postId> --writer astra:high --reviewer gemini [--allow-fallback]
 //   ... [--simulate <agent-or-model>,...]                             behave as blocked without calling (drills)
-//   ... [--context "BTC fell 4% this morning; ceasefire headlines"]   operator's market notes for the comment
+//   ... [--context "BTC fell 4% this morning; ceasefire headlines"]   operator's own market notes for the comment
 //   ... [--context-file notes.txt]                                     (same, from a file)
+//   ... [--no-market]                                                  skip today's automatic market snapshot
+// Today's market snapshot (BTC price, recent headlines; scripts/market-context.mjs) is collected once per day and
+// given to the writer for comments only. If it cannot be collected, drafting continues without it.
 //
 // Model names are aliases from policy.json "models" (opus, sonnet, sol, astra, gemini, ...) or family names
 // (claude, codex, gemini), optionally followed by ":<thinking level>" (low, medium, high, xhigh, ...).
@@ -25,6 +28,8 @@ import { loadRules, renderPrompt } from '../src/rules.mjs';
 import { parseModelJson, validateDraft } from '../src/validate.mjs';
 import { decideAndRun, parseRequest, describe, labelFor } from '../src/draft.mjs';
 import { planComments, lintComments } from '../src/comment.mjs';
+import { loadOrCollectContext } from '../src/market-store.mjs';
+import { renderMarketContext } from '../src/market-context.mjs';
 
 const POLICY = JSON.parse(fs.readFileSync(fileURLToPath(new URL('../policy.json', import.meta.url)), 'utf8'));
 const LIMIT_MS = 10 * 60 * 1000; // plan 5.1: drafting (write + review) over 10 minutes is treated as an error
@@ -38,7 +43,7 @@ try {
   mode = parseRequest({ only: flag('--only'), prefer: flag('--prefer'), writer: flag('--writer'), reviewer: flag('--reviewer'), allowFallback: argv.includes('--allow-fallback') }, POLICY);
 } catch (e) { console.error(e.message); process.exit(2); }
 const simulate = new Set((flag('--simulate') ?? '').split(',').filter(Boolean));
-const context = flag('--context-file') ? fs.readFileSync(flag('--context-file'), 'utf8') : (flag('--context') ?? '');
+const notes = (flag('--context-file') ? fs.readFileSync(flag('--context-file'), 'utf8') : (flag('--context') ?? '')).trim();
 
 const postFile = path.join(ROOT, 'data', 'posts', postId, 'post.json');
 if (!fs.existsSync(postFile)) { console.error(`no collected post: ${postFile}`); process.exit(2); }
@@ -57,6 +62,15 @@ function recentComments() {
     .sort((a, b) => b.at - a.at)
     .map((x) => ({ move: x.j.final.commentMove ?? null, text: x.j.final.comment, options: (x.j.final.commentOptions ?? []).map((o) => o?.text).filter(Boolean) }));
 }
+let market = null;
+if (!argv.includes('--no-market')) {
+  try {
+    const m = await loadOrCollectContext();
+    market = m.ctx;
+    console.error(`market snapshot ${m.cached ? 'from cache' : 'collected'}: ${m.file}${market.errors.length ? ` · problems: ${market.errors.join('; ')}` : ''}`);
+  } catch (e) { console.error(`market snapshot unavailable (${e.message}); continuing without it`); }
+}
+const context = [notes && `Operator's notes: ${notes}`, market && renderMarketContext(market)].filter(Boolean).join('\n\n');
 const style = rules.commentStyle;
 const recent = style ? recentComments() : [];
 const plan = style ? planComments(style, { recent, hasContext: Boolean(context.trim()), postId }) : null;
@@ -72,7 +86,7 @@ const log = (s) => console.error(s);
 const requestText = mode.type === 'only' ? `only ${describe(mode.who)}` : mode.type === 'prefer' ? `prefer ${describe(mode.who)}`
   : mode.type === 'explicit' ? `writer ${describe(mode.writer)} · reviewer ${describe(mode.reviewer)}${mode.allowFallback ? ' · fallback allowed' : ''}` : 'default policy';
 log(`job ${job.id} · post ${postId} · ${requestText} · rules ${rules.version}${simulate.size ? ` · simulated blocked: ${[...simulate].join(',')}` : ''}`);
-if (plan) log(`comment moves: ${plan.map((m) => m.id).join(', ')}${context.trim() ? ' · with market notes' : ''}`);
+if (plan) log(`comment moves: ${plan.map((m) => m.id).join(', ')}${notes ? ' · with operator notes' : ''}${market ? ' · with market snapshot' : ''}`);
 if (mode.type !== 'auto') store.addNote(job.id, { author: 'user', type: 'decision', text: `model request: ${requestText}` });
 
 function extractDraft(reply, keys) {
@@ -144,7 +158,7 @@ const summary = {
   writer: who(result.writer), reviewer: who(result.reviewer), reviewed: result.reviewed ?? false, selfReview: result.selfReview ?? false,
   rulesVersion: rules.version, ms: Date.now() - started,
   final: result.final ? { title: result.final.title, summary: result.final.summary, comment: result.final.comment, commentMove: result.final.commentMove ?? null, commentOptions: result.final.comments ?? null, pick: result.final.pick ?? null } : null,
-  context: context.trim() || null,
+  context: { notes: notes || null, market: market ? market.date : null },
   changes: result.final?.changes ?? null, unavailable: result.unavailable ?? {}, attempts: result.attempts, reason: result.reason ?? result.error ?? null,
   simulated: [...simulate],
 };

@@ -1,0 +1,17 @@
+{
+  "why": "Daily market context for comments: BTC price facts from a public exchange API and recent headlines from crypto news RSS feeds. Fetched once per day and cached; no model is used to collect it.",
+  "price": {
+    "primary": "https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=1d&limit=3",
+    "fallback": "https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies=usd&include_24hr_change=true"
+  },
+  "feeds": [
+    { "name": "CoinDesk", "url": "https://www.coindesk.com/arc/outboundfeeds/rss/" },
+    { "name": "Cointelegraph", "url": "https://cointelegraph.com/rss" },
+    { "name": "Decrypt", "url": "https://decrypt.co/feed" },
+    { "name": "The Block", "url": "https://www.theblock.co/rss.xml" }
+  ],
+  "sinceHours": 24,
+  "perFeed": 5,
+  "maxHeadlines": 15,
+  "timeoutSec": 15
+}
