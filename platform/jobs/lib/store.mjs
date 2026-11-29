@@ -261,6 +261,27 @@ export class Store {
 
   runs(jobId) { return this.db.prepare('SELECT * FROM runs WHERE job_id = ? ORDER BY id').all(jobId); }
 
+  // Usage report per agent/model (plan A6: record tokens and cost where the provider reports them).
+  usageReport({ since = null } = {}) {
+    const rows = this.db.prepare('SELECT agent, model, status, usage, started_at, ended_at FROM runs WHERE (? IS NULL OR started_at >= ?)').all(since, since);
+    const groups = new Map();
+    for (const r of rows) {
+      const key = `${r.agent} · ${r.model ?? '(model unknown)'}`;
+      const g = groups.get(key) ?? { key, runs: 0, ok: 0, failed: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, costUsd: 0, costReported: 0, seconds: 0 };
+      g.runs++;
+      if (r.status === 'ok') g.ok++; else if (r.status !== 'running') g.failed++;
+      const u = r.usage ? JSON.parse(r.usage) : null;
+      if (u) {
+        g.input += u.input ?? 0; g.output += u.output ?? 0; g.cacheRead += u.cacheRead ?? 0; g.cacheWrite += u.cacheWrite ?? 0;
+        const cost = u.cost?.total ?? u.costUsd;
+        if (typeof cost === 'number') { g.costUsd += cost; g.costReported++; }
+      }
+      if (r.ended_at) g.seconds += (Date.parse(r.ended_at) - Date.parse(r.started_at)) / 1000;
+      groups.set(key, g);
+    }
+    return [...groups.values()].map((g) => ({ ...g, costUsd: Math.round(g.costUsd * 10000) / 10000, avgSeconds: g.runs ? Math.round(g.seconds / g.runs) : 0, seconds: Math.round(g.seconds) }));
+  }
+
   // ---- search (FTS5 trigram: works for Korean/Chinese/Japanese substrings; queries need >= 3 characters) ----
   search(query, { limit = 20 } = {}) {
     const q = `"${String(query).replace(/"/g, '""')}"`;

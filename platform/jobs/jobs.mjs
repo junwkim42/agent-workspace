@@ -9,6 +9,7 @@
 //   node jobs.mjs version <jobId> [n]
 //   node jobs.mjs packet <jobId> --agent <name> [--task <text>]
 //   node jobs.mjs search <text>
+//   node jobs.mjs usage [--since 2026-11-01]                    (runs, tokens, reported cost per agent/model)
 
 import fs from 'node:fs';
 import { openStore } from './lib/store.mjs';
@@ -20,12 +21,19 @@ const opts = { _: [], source: [] };
 for (let i = 0; i < rest.length; i++) {
   const a = rest[i];
   if (a === '--source') opts.source.push(rest[++i]);
-  else if (['--project', '--title', '--agent', '--task', '--task-file', '--timeout', '--file', '--base'].includes(a)) opts[a.slice(2)] = rest[++i];
+  else if (['--project', '--title', '--agent', '--task', '--task-file', '--timeout', '--file', '--base', '--since'].includes(a)) opts[a.slice(2)] = rest[++i];
   else if (['--decision', '--note', '--persistent'].includes(a)) opts[a.slice(2)] = true;
   else opts._.push(a);
 }
 
-const store = openStore();
+// AGENTWS_DATA_DIR: point the CLI at another data folder (e.g. a restored copy during a restore drill).
+let store;
+try {
+  store = openStore(process.env.AGENTWS_DATA_DIR ? { dataDir: process.env.AGENTWS_DATA_DIR } : {});
+} catch (e) {
+  console.error(`${e.message} — is the data drive connected? Nothing was created.`);
+  process.exit(2);
+}
 const print = (o) => console.log(typeof o === 'string' ? o : JSON.stringify(o, null, 2));
 
 try {
@@ -81,12 +89,18 @@ try {
       print(buildPacket(store, jobId, { agent: opts.agent ?? 'agent', task: opts.task ?? '(task)' }));
       break;
     }
+    case 'usage': {
+      const rows = store.usageReport({ since: opts.since ?? null });
+      console.table(rows.map(({ key, runs, ok, failed, input, output, cacheRead, cacheWrite, costUsd, costReported, avgSeconds }) => ({ 'agent · model': key, runs, ok, failed, input, output, cacheRead, cacheWrite, 'cost USD (reported)': costReported ? costUsd : '-', 'avg s': avgSeconds })));
+      console.log('Costs are the provider-reported estimates where available. Subscription runs are not billed per token; the free Gemini tier is not billed.');
+      break;
+    }
     case 'search': {
       print(store.search(opts._.join(' ')));
       break;
     }
     default:
-      console.error('commands: new, add-source, note, run, edit, show, version, packet, search');
+      console.error('commands: new, add-source, note, run, edit, show, version, packet, search, usage');
       process.exitCode = 2;
   }
 } catch (e) {
