@@ -1,5 +1,5 @@
 # Register (or remove) the daily backup task: snapshot + copy to an independent location + verify + retention.
-#   Register: pwsh -File register-backup-task.ps1 -Destination U:\AgentWorkspace_BACKUP\snapshots [-At 03:30] [-KeepLocal 7] [-KeepRemote 30]
+#   Register: pwsh -File register-backup-task.ps1 -Destination X:\AgentWorkspace_BACKUP\snapshots [-At 03:30] [-KeepLocal 7] [-KeepRemote 30]
 #   Remove:   pwsh -File register-backup-task.ps1 -Remove
 # Runs as the current user (interactive logon, normal privileges). If the PC is off at the scheduled time, it runs
 # at the next opportunity. Each run appends one line to logs\backup\backup.log (OK or FAIL with the reason).
@@ -15,7 +15,7 @@ if ($Remove) {
   "removed $TaskPath$TaskName"
   return
 }
-if (-not $Destination) { throw 'Destination is required, e.g. -Destination U:\AgentWorkspace_BACKUP\snapshots' }
+if (-not $Destination) { throw 'Destination is required, e.g. -Destination X:\AgentWorkspace_BACKUP\snapshots' }
 if (-not (Test-Path $Destination)) { throw "Destination not found: $Destination" }
 
 $node24 = Join-Path $Root 'platform\bin\node24.cmd'
