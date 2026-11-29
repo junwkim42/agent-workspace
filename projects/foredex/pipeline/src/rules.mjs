@@ -11,6 +11,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { COUNTERS } from './count.mjs';
+import { checkCommentStyle, describePlan, describeBanned } from './comment.mjs';
 
 const WORKSPACE_ROOT = fileURLToPath(new URL('../../../../', import.meta.url));
 export const EXAMPLE_RULES_DIR = fileURLToPath(new URL('../../rules.example/', import.meta.url));
@@ -24,6 +25,7 @@ export const DEFAULT_RULES_DIR = pick('FOREDEX_RULES_DIR', PRIVATE_RULES_DIR, EX
 export const DEFAULT_PROMPTS_DIR = pick('FOREDEX_PROMPTS_DIR', PRIVATE_PROMPTS_DIR, EXAMPLE_PROMPTS_DIR);
 
 const RULE_FILES = ['shared.md', 'title.md', 'summary.md', 'comment.md', 'review.md', 'limits.json'];
+const OPTIONAL_RULE_FILES = ['comment-style.json']; // comment options and checks (src/comment.mjs); absent = one plain comment
 const PROMPT_FILES = ['writer.md', 'reviewer.md'];
 export const OUTPUT_FIELDS = ['title', 'summary', 'comment'];
 const EMPTY_RULE = '(No specific rules yet. Follow the rules for all fields and the length limits.)';
@@ -56,6 +58,7 @@ export function checkLimits(limits) {
 export function loadRules({ rulesDir = DEFAULT_RULES_DIR, promptsDir = DEFAULT_PROMPTS_DIR } = {}) {
   const raw = {};
   for (const f of RULE_FILES) raw[`rules/${f}`] = readText(path.join(rulesDir, f));
+  for (const f of OPTIONAL_RULE_FILES) if (fs.existsSync(path.join(rulesDir, f))) raw[`rules/${f}`] = readText(path.join(rulesDir, f));
   for (const f of PROMPT_FILES) raw[`prompts/${f}`] = readText(path.join(promptsDir, f));
 
   let limits;
@@ -65,6 +68,11 @@ export function loadRules({ rulesDir = DEFAULT_RULES_DIR, promptsDir = DEFAULT_P
     throw new Error(`rules/limits.json을 읽을 수 없다(JSON 형식 오류): ${e.message}`);
   }
   checkLimits(limits);
+  let commentStyle = null;
+  if (raw['rules/comment-style.json']) {
+    try { commentStyle = JSON.parse(raw['rules/comment-style.json']); } catch (e) { throw new Error(`rules/comment-style.json을 읽을 수 없다(JSON 형식 오류): ${e.message}`); }
+    checkCommentStyle(commentStyle);
+  }
 
   const hash = createHash('sha256');
   for (const key of Object.keys(raw).sort()) hash.update(`${key}\0${raw[key]}\0`);
@@ -73,6 +81,7 @@ export function loadRules({ rulesDir = DEFAULT_RULES_DIR, promptsDir = DEFAULT_P
     version: hash.digest('hex').slice(0, 12),
     source: { rulesDir, promptsDir },
     limits,
+    commentStyle,
     sections: {
       shared: cleanRule(raw['rules/shared.md']),
       title: cleanRule(raw['rules/title.md']),
@@ -109,7 +118,8 @@ export function describeLimits(limits) {
 const fenceTag = (tag, text) => text.replace(new RegExp(`</?${tag}\\b`, 'gi'), (m) => m.replace('<', '&lt;'));
 const fencePost = (text) => fenceTag('post', text);
 
-export function renderPrompt(role, rules, { post, draft } = {}) {
+// plan/recent/context are for the comment options (src/comment.mjs); context is the operator's market notes.
+export function renderPrompt(role, rules, { post, draft, plan = null, recent = [], context = '' } = {}) {
   const template = rules.templates[role];
   if (!template) throw new Error(`알 수 없는 역할: ${role} (writer 또는 reviewer)`);
   if (!post) throw new Error('post가 필요하다.');
@@ -125,6 +135,9 @@ export function renderPrompt(role, rules, { post, draft } = {}) {
     post_text: fencePost(post.text ?? ''),
     post_translation: post.translation ? fenceTag('translation', post.translation) : '(none)',
     draft: draft ? JSON.stringify(pickDraft(draft), null, 2) : '',
+    comment_plan: describePlan(plan, recent, rules.commentStyle ?? {}),
+    comment_banned: describeBanned(rules.commentStyle) || '(none)',
+    context: context?.trim() ? context.trim() : '(none)',
   };
 
   // 한 번에 치환해 게시물 본문 속의 {{...}}가 다시 치환되지 않게 한다.
@@ -134,4 +147,4 @@ export function renderPrompt(role, rules, { post, draft } = {}) {
   });
 }
 
-const pickDraft = (d) => Object.fromEntries(OUTPUT_FIELDS.map((f) => [f, d[f] ?? '']));
+const pickDraft = (d) => ({ ...Object.fromEntries(OUTPUT_FIELDS.map((f) => [f, d[f] ?? ''])), ...(Array.isArray(d.comments) ? { comments: d.comments } : {}) });
