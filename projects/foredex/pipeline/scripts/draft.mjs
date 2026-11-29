@@ -8,6 +8,8 @@
 //   ... [--context "BTC fell 4% this morning; ceasefire headlines"]   operator's own market notes for the comment
 //   ... [--context-file notes.txt]                                     (same, from a file)
 //   ... [--no-market]                                                  skip today's automatic market snapshot
+//   ... [--out <name>] [--no-memory]                                   evaluation runs (B1): results go to outputs/foredex/<name>/
+//                                                                      and a separate job; --no-memory ignores earlier comments
 // Today's market snapshot (BTC price, recent headlines; scripts/market-context.mjs) is collected once per day and
 // given to the writer for comments only. If it cannot be collected, drafting continues without it.
 //
@@ -51,7 +53,9 @@ const rec = JSON.parse(fs.readFileSync(postFile, 'utf8'));
 const post = { author: `@${rec.author?.handle}`, url: rec.url, postedAt: rec.postedAt, text: rec.text, translation: rec.translation?.text ?? null, images: rec.images ?? [] };
 
 const rules = loadRules();
-const outDir = path.join(ROOT, 'outputs', 'foredex');
+const outName = flag('--out');
+if (outName && !/^[\w.-]+$/.test(outName)) { console.error('--out takes a plain folder name'); process.exit(2); }
+const outDir = outName ? path.join(ROOT, 'outputs', 'foredex', outName) : path.join(ROOT, 'outputs', 'foredex');
 
 // Comments offered on other posts, newest first: the writer is told not to echo any of them, and moves rotate.
 function recentComments() {
@@ -72,10 +76,10 @@ if (!argv.includes('--no-market')) {
 }
 const context = [notes && `Operator's notes: ${notes}`, market && renderMarketContext(market)].filter(Boolean).join('\n\n');
 const style = rules.commentStyle;
-const recent = style ? recentComments() : [];
+const recent = style && !argv.includes('--no-memory') ? recentComments() : [];
 const plan = style ? planComments(style, { recent, hasContext: Boolean(context.trim()), postId }) : null;
 const store = openStore();
-const title = `post:${postId}`;
+const title = outName ? `post:${postId}:${outName}` : `post:${postId}`;
 let job = store.findJob('foredex', title);
 if (!job) {
   const srcIds = [store.addSourceFile(postFile, { origin: rec.url }).id];
@@ -153,11 +157,13 @@ try {
 
 const label = labelFor(result);
 const who = (p) => (p ? { name: p.name, model: p.model, thinking: p.thinking } : null);
+const pickFields = (c) => (c ? { title: c.title, summary: c.summary, comment: c.comment, commentMove: c.commentMove ?? null, commentOptions: c.comments ?? null, pick: c.pick ?? null } : null);
 const summary = {
   postId, job: job.id, url: rec.url, status: result.status, path: result.path, label, request: requestText,
   writer: who(result.writer), reviewer: who(result.reviewer), reviewed: result.reviewed ?? false, selfReview: result.selfReview ?? false,
   rulesVersion: rules.version, ms: Date.now() - started,
-  final: result.final ? { title: result.final.title, summary: result.final.summary, comment: result.final.comment, commentMove: result.final.commentMove ?? null, commentOptions: result.final.comments ?? null, pick: result.final.pick ?? null } : null,
+  final: pickFields(result.final),
+  draft: pickFields(result.draft), // the writer's version before review (same as final when unreviewed)
   context: { notes: notes || null, market: market ? market.date : null },
   changes: result.final?.changes ?? null, unavailable: result.unavailable ?? {}, attempts: result.attempts, reason: result.reason ?? result.error ?? null,
   simulated: [...simulate],
